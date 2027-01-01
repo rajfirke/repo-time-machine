@@ -37,7 +37,7 @@ Code Retriever  History Retriever  Issue/PR Retriever
                      │
                      ▼
           ┌────────────────────┐
-          │  Local LLM (Ollama)│
+          │  Answer synthesis  │
           │  or fallback mode  │
           └────────────────────┘
                      │
@@ -90,6 +90,32 @@ rtm ask "How should I safely refactor this function?" --repo /path/to/repo
 
 Without Ollama, `rtm` still works — it returns structured evidence (code snippets, commits, issues) without LLM synthesis.
 
+### Use another provider for `rtm ask`
+
+Synthesis sends the question **and retrieved repository evidence** to the selected server.
+Use only an endpoint authorized to receive that data. Use `--raw` to skip synthesis entirely.
+A failed request leaves the evidence available without retrying on another provider.
+
+For a local Chat Completions server, use its API root and exact model ID:
+
+```bash
+RTM_LLM_BASE_URL=http://localhost:1234/v1 \
+  rtm ask --provider openai --llm my-local-model "Where is validation handled?"
+```
+
+The `openai` option selects the **protocol**. For example, with Deftrouter the API root
+is `https://api.deftrouter.com/v1` and a matching model ID is `openai-gpt-5-4-mini`.
+Keep the prefix in the ID. Do not append `/chat/completions` to the root.
+
+For hosted APIs, set `RTM_LLM_API_KEY` through your environment. Paid usage may apply.
+With no base URL override, `openai` uses OpenAI and `anthropic` uses Anthropic Messages.
+Both require an explicit `--llm`. Set `RTM_LLM_PROVIDER` to choose a default provider.
+Clear the previous key and base URL before switching servers, including local ones.
+The CLI refuses to reuse settings from a different configured provider.
+
+For Ollama the base URL takes precedence over `OLLAMA_HOST`, then localhost:11434.
+Ollama never receives `RTM_LLM_API_KEY`. Remote API keys require HTTPS.
+
 ---
 
 ## Output Format
@@ -113,11 +139,11 @@ Every answer includes:
 | CLI | Typer + Rich | Free |
 | Embeddings | `bge-small-en-v1.5` via sentence-transformers | Free, local |
 | Vector store | FAISS (CPU) | Free, local |
-| LLM | Ollama + any open model | Free, local |
+| LLM | Ollama by default, optional Chat Completions or Anthropic | Local or hosted |
 | Git parsing | GitPython | Free |
 | GitHub enrichment | PyGitHub | Free (API rate limits apply) |
 
-Everything runs locally. No paid API required.
+Everything runs locally by default. No paid API required.
 
 ---
 
@@ -138,7 +164,7 @@ repo-time-machine/
 │   ├── agent/
 │   │   ├── router.py          # question classifier (code/history/issue/mixed)
 │   │   ├── answer.py          # evidence assembly + LLM prompt + Answer schema
-│   │   ├── llm.py             # Ollama HTTP client with graceful fallback
+│   │   ├── llm.py             # Optional answer providers with evidence fallback
 │   │   └── pipeline.py        # end-to-end orchestrator
 │   └── cli/
 │       └── main.py            # rtm index / rtm ask commands
@@ -178,7 +204,8 @@ rtm ask <question> [OPTIONS]
 Options:
   --repo, -r PATH         Path to indexed repo [default: .]
   --top-k, -k INT         Evidence pieces to retrieve [default: 5]
-  --llm, -l TEXT          Ollama model [default: qwen2.5-coder:7b]
+  --provider TEXT         ollama (default), openai or anthropic
+  --llm, -l TEXT          Model ID [Ollama default: qwen2.5-coder:7b]
   --raw                   Show raw evidence without LLM
 ```
 

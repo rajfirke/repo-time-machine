@@ -36,6 +36,7 @@ class Pipeline:
         repo_path: str | Path,
         llm_model: str = "qwen2.5-coder:7b",
         top_k: int = 5,
+        provider: str | None = None,
     ):
         self.repo = Path(repo_path).resolve()
         self.top_k = top_k
@@ -59,7 +60,7 @@ class Pipeline:
         self.code_retriever = CodeRetriever(rtm_path, embedder)
         self.hist_retriever = HistoryRetriever(rtm_path, embedder)
         self.issue_retriever = IssueRetriever(rtm_path, embedder, repo_slug=github_slug or "")
-        self.answer_builder = AnswerBuilder(model=llm_model)
+        self.answer_builder = AnswerBuilder(model=llm_model, provider=provider)
 
         self._code_loaded = self._safe_load(self.code_retriever, "code")
         self._hist_loaded = self._safe_load(self.hist_retriever, "history")
