@@ -2,6 +2,8 @@
 
 from unittest.mock import patch
 
+import pytest
+
 from repo_time_machine.agent.answer import (
     Answer,
     AnswerBuilder,
@@ -12,7 +14,7 @@ from repo_time_machine.agent.answer import (
     _history_to_evidence,
     _split_llm_response,
 )
-from repo_time_machine.agent.llm import LLMResponse
+from repo_time_machine.agent.llm import LLMResponse, generate
 from repo_time_machine.agent.router import (
     QuestionType,
     classify,
@@ -303,3 +305,118 @@ class TestAnswerBuilder:
         builder = AnswerBuilder(model="test")
         answer = builder.build("Why?", [], [])
         assert "No relevant evidence" in answer.summary
+
+
+class TestLLMProviders:
+    @pytest.fixture(autouse=True)
+    def clean_settings(self, monkeypatch):
+        for name in ("RTM_LLM_PROVIDER", "RTM_LLM_BASE_URL", "RTM_LLM_API_KEY", "OLLAMA_HOST"):
+            monkeypatch.delenv(name, raising=False)
+
+    @pytest.mark.parametrize(
+        ("host", "base", "expected"),
+        [
+            (None, None, "http://localhost:11434"),
+            ("127.0.0.1:11435", None, "http://127.0.0.1:11435"),
+            ("ignored", "https://example.org/local/", "https://example.org/local"),
+        ],
+    )
+    def test_ollama(self, monkeypatch, host, base, expected):
+        if host:
+            monkeypatch.setenv("OLLAMA_HOST", host)
+        if base:
+            monkeypatch.setenv("RTM_LLM_BASE_URL", base)
+        monkeypatch.setenv("RTM_LLM_API_KEY", "unused")
+        with patch("repo_time_machine.agent.llm.requests.post") as post:
+            post.return_value.status_code = 200
+            post.return_value.json.return_value = {"response": " ok "}
+            assert generate("hello").text == "ok"
+        post.assert_called_once_with(
+            expected + "/api/generate",
+            json={"model": "qwen2.5-coder:7b", "prompt": "hello", "stream": False},
+            headers={},
+            timeout=120,
+            allow_redirects=False,
+        )
+
+    @pytest.mark.parametrize("key", [None, "example"])
+    def test_compatible(self, monkeypatch, key):
+        monkeypatch.setenv("RTM_LLM_BASE_URL", "https://example.org/prefix/v1/")
+        if key:
+            monkeypatch.setenv("RTM_LLM_API_KEY", key)
+        with patch("repo_time_machine.agent.llm.requests.post") as post:
+            post.return_value.status_code = 200
+            post.return_value.json.return_value = {"choices": [{"message": {"content": "ok"}}]}
+            assert generate("雪", model="org/custom", provider="openai").text == "ok"
+        post.assert_called_once_with(
+            "https://example.org/prefix/v1/chat/completions",
+            headers={"Authorization": "Bearer example"} if key else {},
+            json={"model": "org/custom", "messages": [{"role": "user", "content": "雪"}]},
+            timeout=120,
+            allow_redirects=False,
+        )
+
+    def test_anthropic(self, monkeypatch):
+        monkeypatch.setenv("RTM_LLM_PROVIDER", "anthropic")
+        monkeypatch.setenv("RTM_LLM_API_KEY", "example")
+        with patch("repo_time_machine.agent.llm.requests.post") as post:
+            post.return_value.status_code = 200
+            post.return_value.json.return_value = {
+                "content": [
+                    {"type": "text", "text": "one"},
+                    {"type": "tool_use"},
+                    {"type": "text", "text": "two"},
+                ]
+            }
+            assert generate("hello", model="custom").text == "one\ntwo"
+        assert post.call_args.args == ("https://api.anthropic.com/v1/messages",)
+        args = post.call_args.kwargs
+        assert args["headers"]["x-api-key"] == "example"
+        assert args["json"]["max_tokens"] > 0
+        assert args["json"]["messages"] == [{"role": "user", "content": "hello"}]
+
+    @pytest.mark.parametrize("status", [200, 307, 429, 503])
+    def test_bad_response_keeps_evidence_without_switching(self, monkeypatch, status):
+        monkeypatch.setenv("RTM_LLM_PROVIDER", "openai")
+        monkeypatch.setenv("RTM_LLM_API_KEY", "example")
+        with patch("repo_time_machine.agent.llm.requests.post") as post:
+            post.return_value.status_code = status
+            post.return_value.json.return_value = {"choices": []}
+            answer = AnswerBuilder(model="test").build("Why?", _sample_code_results(), [])
+        assert not answer.used_llm and answer.evidence
+        assert "Ollama" not in answer.suggested_action
+        post.assert_called_once()
+        assert post.call_args.args == ("https://api.openai.com/v1/chat/completions",)
+
+    def test_mismatched_provider_does_not_reuse_destination_or_key(self, monkeypatch):
+        monkeypatch.setenv("RTM_LLM_PROVIDER", "openai")
+        monkeypatch.setenv("RTM_LLM_BASE_URL", "https://example.org/v1")
+        monkeypatch.setenv("RTM_LLM_API_KEY", "example")
+        with patch("repo_time_machine.agent.llm.requests.post") as post:
+            assert not generate("hello", model="custom", provider="anthropic").used_llm
+            post.assert_not_called()
+
+    @pytest.mark.parametrize("url", ["http://example.org/v1", "https://example.org/?q=value"])
+    def test_invalid_destination_keeps_evidence(self, monkeypatch, url):
+        monkeypatch.setenv("RTM_LLM_BASE_URL", url)
+        monkeypatch.setenv("RTM_LLM_API_KEY", "example")
+        with patch("repo_time_machine.agent.llm.requests.post") as post:
+            assert not generate("hello", model="custom", provider="openai").used_llm
+            post.assert_not_called()
+
+    def test_cli_requires_cloud_model_except_in_raw_mode(self, monkeypatch):
+        from typer.testing import CliRunner
+
+        from repo_time_machine.cli.main import app
+
+        runner = CliRunner()
+        args = ["ask", "--provider", "openai", "Where is validation handled?"]
+        with patch("repo_time_machine.cli.main.is_indexed", return_value=True):
+            with patch("repo_time_machine.agent.pipeline.Pipeline") as pipeline:
+                assert runner.invoke(app, args).exit_code != 0
+                pipeline.assert_not_called()
+                pipeline.return_value.ask.return_value = Answer(summary="raw")
+                result = runner.invoke(app, [*args, "--raw", "--output", "json"])
+                assert result.exit_code == 0
+                assert pipeline.call_args.kwargs["provider"] == "openai"
+                assert pipeline.return_value.ask.call_args.kwargs["skip_llm"] is True

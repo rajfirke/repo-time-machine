@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 
-from repo_time_machine.agent.llm import generate
+from repo_time_machine.agent.llm import generate, provider_name
 from repo_time_machine.retrieval.code_retriever import CodeResult
 from repo_time_machine.retrieval.history_retriever import HistoryResult
 from repo_time_machine.retrieval.issue_retriever import IssueResult
@@ -96,7 +96,7 @@ def _history_to_evidence(results: list[HistoryResult]) -> list[Evidence]:
 
 
 def _issue_to_evidence(results: list[IssueResult]) -> list[Evidence]:
-    #connectivity (need some partial improvements)
+    # connectivity (need some partial improvements)
     items: list[Evidence] = []
     for ir in results:
         rec = ir.issue
@@ -160,11 +160,12 @@ class AnswerBuilder:
     """
     Collect evidence from retrievers and produce a structured Answer.
 
-    If Ollama is running, the LLM synthesizes a cited answer.
+    If the selected provider is available, the LLM synthesizes a cited answer.
     If not, a structured evidence-only answer is returned.
     """
 
-    def __init__(self, model: str = "qwen2.5-coder:7b"):
+    def __init__(self, model: str = "qwen2.5-coder:7b", provider: str | None = None):
+        self.provider = provider_name(provider)
         self.model = model
 
     def build(
@@ -196,7 +197,7 @@ class AnswerBuilder:
             f"{USER_PROMPT_TEMPLATE.format(question=question, evidence_block=evidence_block)}"
         )
 
-        llm_resp = generate(prompt, model=self.model)
+        llm_resp = generate(prompt, model=self.model, provider=self.provider)
 
         if llm_resp.used_llm and llm_resp.text:
             summary, action = _split_llm_response(llm_resp.text)
@@ -208,7 +209,7 @@ class AnswerBuilder:
                 used_llm=True,
             )
 
-        return _fallback_answer(question, all_evidence, timeline)
+        return _fallback_answer(question, all_evidence, timeline, provider=self.provider)
 
 
 _ACTION_RE = re.compile(
@@ -239,6 +240,7 @@ def _fallback_answer(
     evidence: list[Evidence],
     timeline: list[str],
     raw: bool = False,
+    provider: str = "ollama",
 ) -> Answer:
     """Build an answer without an LLM — just structured evidence."""
     code_refs = [e for e in evidence if e.source == "code"]
@@ -267,6 +269,9 @@ def _fallback_answer(
 
     if raw:
         action = "Run without `--raw` to get an LLM-synthesized answer."
+    elif provider != "ollama":
+        parts.append("Answer synthesis unavailable — showing raw evidence.")
+        action = "Check the selected provider, model, base URL and API key."
     else:
         parts.append(
             "(Ollama was not reachable — showing raw evidence."

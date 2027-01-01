@@ -264,11 +264,17 @@ def ask(
         help="Path to the repository (must have been indexed first).",
     ),
     top_k: int = typer.Option(5, "--top-k", "-k", help="Number of evidence pieces to retrieve."),
-    llm_model: str = typer.Option(
-        "qwen2.5-coder:7b",
+    provider: str = typer.Option(
+        "ollama",
+        "--provider",
+        envvar="RTM_LLM_PROVIDER",
+        help="Answer synthesis: ollama, openai or anthropic.",
+    ),
+    llm_model: str | None = typer.Option(
+        None,
         "--llm",
         "-l",
-        help="Ollama model for answer synthesis.",
+        help="Model for synthesis (required outside Ollama).",
     ),
     raw: bool = typer.Option(
         False,
@@ -311,7 +317,14 @@ def ask(
     if output != "json":
         console.print(f"\n[bold]Question:[/bold] {question}\n")
 
-    pipeline = Pipeline(repo_path=repo, llm_model=llm_model, top_k=top_k)
+    if not raw:
+        if provider not in {"ollama", "openai", "anthropic"}:
+            raise typer.BadParameter("Choose ollama, openai or anthropic", param_hint="--provider")
+        if provider != "ollama" and not llm_model:
+            raise typer.BadParameter("Specify a model for this provider", param_hint="--llm")
+    pipeline = Pipeline(
+        repo_path=repo, llm_model=llm_model or "qwen2.5-coder:7b", top_k=top_k, provider=provider
+    )
     if not pipeline.ready:
         if output == "json":
             print(json.dumps({"error": "Could not load indexes."}))  # noqa: T201
@@ -347,7 +360,7 @@ def ask(
     elif answer.used_llm:
         console.print("[green]LLM-synthesized answer[/green]\n")
     else:
-        console.print("[yellow]Evidence-only answer (Ollama not running)[/yellow]\n")
+        console.print("[yellow]Evidence-only answer[/yellow]\n")
 
     md = Markdown(answer.render())
     console.print(md)
